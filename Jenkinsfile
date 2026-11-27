@@ -171,4 +171,4 @@ pipeline {
     }
 
     post {
-        success { echo 'Pipeline
+        success { echo 'Pipeline completed succeddfully'}
