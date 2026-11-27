@@ -8,8 +8,8 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '10'))
     }
 
-    // Déclenché par le webhook GitHub (push)
-   triggers { pollSCM('* * * * *') }
+    // Vérifie le dépôt Git toutes les minutes
+    triggers { pollSCM('* * * * *') }
 
     environment {
         // ====== A ADAPTER ======
@@ -171,4 +171,8 @@ pipeline {
     }
 
     post {
-        success { echo 'Pipeline completed succeddfully'}
+        success { echo 'Pipeline completed successfully' }
+        failure { echo 'Pipeline failed' }
+        always  { cleanWs() }
+    }
+}
