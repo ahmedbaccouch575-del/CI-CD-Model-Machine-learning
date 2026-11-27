@@ -1,0 +1,101 @@
+name: CI/CD + Build Image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:   # bouton "Run workflow" manuel
+
+env:
+  IMAGE_NAME: iris-api
+
+jobs:
+  # ---------- ETAPE 1 : CI (qualite du code + tests) ----------
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check src tests
+      - name: Tests
+        run: pytest -v
+
+  # ---------- ETAPE 2 : Entrainement + quality gate ----------
+  train:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Entrainement
+        run: python src/train.py
+      - name: Quality gate
+        run: python src/evaluate.py
+        env:
+          MIN_ACCURACY: "0.85"
+      - name: Sauvegarde du modele
+        uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: model/
+
+  # ---------- ETAPE 3 : Build de l'image Docker + test ----------
+  build:
+    needs: train
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recuperation du modele
+        uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: model/
+      - name: Build de l'image
+        run: docker build -t $IMAGE_NAME:${{ github.sha }} .
+      - name: Smoke test
+        run: |
+          docker run -d -p 8000:8000 --name api $IMAGE_NAME:${{ github.sha }}
+          sleep 5
+          curl -f http://localhost:8000/health
+          curl -f -X POST http://localhost:8000/predict \
+            -H "Content-Type: application/json" \
+            -d '{"features":[5.1,3.5,1.4,0.2]}'
+          docker rm -f api
+
+  # ---------- ETAPE 4 : Push de l'image vers GitHub (GHCR) ----------
+  push:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: model/
+      - name: Login GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build et push
+        run: |
+          REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          IMAGE=ghcr.io/$REPO
+          docker build -t $IMAGE:${{ github.sha }} -t $IMAGE:latest .
+          docker push $IMAGE:${{ github.sha }}
+          docker push $IMAGE:latest
