@@ -16,6 +16,7 @@ pipeline {
         DOCKERHUB_USER = 'ahmed0020'
         APP_HOST       = '16.170.232.50'
         // =======================
+        PATH           = "C:\\Users\\ahmed\\AppData\\Local\\Programs\\Python\\Python312;C:\\Users\\ahmed\\AppData\\Local\\Programs\\Python\\Python312\\Scripts;C:\\Program Files\\Docker\\Docker\\resources\\bin;${env.PATH}"
         IMAGE_NAME     = "${DOCKERHUB_USER}/iris-api"
         APP_SERVER     = "ubuntu@${APP_HOST}"
         CONTAINER_NAME = 'iris-api'
