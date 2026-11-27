@@ -9,12 +9,12 @@ pipeline {
     }
 
     // Déclenché par le webhook GitHub (push)
-    triggers { githubPush() }
+   triggers { pollSCM('* * * * *') }
 
     environment {
         // ====== A ADAPTER ======
-        DOCKERHUB_USER = 'TON_USER_DOCKERHUB'
-        APP_HOST       = 'IP_PUBLIQUE_SERVEUR_APP'
+        DOCKERHUB_USER = 'ahmed0020'
+        APP_HOST       = '16.170.232.50'
         // =======================
         IMAGE_NAME     = "${DOCKERHUB_USER}/iris-api"
         APP_SERVER     = "ubuntu@${APP_HOST}"
@@ -119,7 +119,7 @@ pipeline {
             when { expression { env.GIT_BRANCH == 'origin/main' || env.GIT_BRANCH == 'main' } }
             steps {
                 withCredentials([usernamePassword(
-                        credentialsId: 'dockerhub-creds',
+                        credentialsId: 'ahmed0020',
                         usernameVariable: 'DH_USER',
                         passwordVariable: 'DH_TOKEN')]) {
                     sh '''
@@ -140,7 +140,7 @@ pipeline {
         stage('Deploy AWS EC2') {
             when { expression { env.GIT_BRANCH == 'origin/main' || env.GIT_BRANCH == 'main' } }
             steps {
-                sshagent(credentials: ['ec2-ssh-key']) {
+                sshagent(credentials: ['aws-creds']) {
                     sh '''
                         ssh -o StrictHostKeyChecking=no ${APP_SERVER} "set -e
                         docker pull ${IMAGE_NAME}:${IMAGE_TAG}
