@@ -38,11 +38,10 @@ pipeline {
         // ---------- 2. Environnement Python ----------
         stage('Setup Python') {
             steps {
-                sh '''
-                    python3 -m venv .venv
-                    . .venv/bin/activate
-                    pip install --upgrade pip
-                    pip install -r requirements-dev.txt
+                bat '''
+                    python -m venv .venv
+                    .venv\\Scripts\\python -m pip install --upgrade pip
+                    .venv\\Scripts\\python -m pip install -r requirements-dev.txt
                 '''
             }
         }
@@ -50,28 +49,28 @@ pipeline {
         // ---------- 3. Lint ----------
         stage('Lint') {
             steps {
-                sh '. .venv/bin/activate && ruff check src tests'
+                bat '.venv\\Scripts\\python -m ruff check src tests'
             }
         }
 
         // ---------- 4. Tests unitaires + API ----------
         stage('Tests') {
             steps {
-                sh '. .venv/bin/activate && pytest -v'
+                bat '.venv\\Scripts\\python -m pytest -v'
             }
         }
 
         // ---------- 5. Entraînement du modèle ----------
         stage('Train') {
             steps {
-                sh '. .venv/bin/activate && python src/train.py'
+                bat '.venv\\Scripts\\python src\\train.py'
             }
         }
 
         // ---------- 6. Quality gate (échoue si accuracy < seuil) ----------
         stage('Quality gate') {
             steps {
-                sh '. .venv/bin/activate && python src/evaluate.py'
+                bat '.venv\\Scripts\\python src\\evaluate.py'
             }
             post {
                 success {
@@ -83,33 +82,41 @@ pipeline {
         // ---------- 7. Build de l'image Docker ----------
         stage('Build image') {
             steps {
-                sh '''
-                    docker build -t ${IMAGE_NAME}:${IMAGE_TAG} -t ${IMAGE_NAME}:latest .
-                '''
+                bat 'docker build -t %IMAGE_NAME%:%IMAGE_TAG% -t %IMAGE_NAME%:latest .'
             }
         }
 
         // ---------- 8. Smoke test du conteneur ----------
         stage('Smoke test') {
             steps {
-                sh '''
-                    docker rm -f smoke-test || true
-                    docker run -d --name smoke-test -p 8001:8000 ${IMAGE_NAME}:${IMAGE_TAG}
-
-                    for i in $(seq 1 15); do
-                        curl -sf http://localhost:8001/health && break
-                        sleep 2
-                    done
-
-                    curl -sf http://localhost:8001/health
-                    curl -sf -X POST http://localhost:8001/predict \
-                        -H "Content-Type: application/json" \
-                        -d '{"features":[5.1,3.5,1.4,0.2]}'
+                bat '''
+                    docker rm -f smoke-test || exit /b 0
+                '''
+                bat 'docker run -d --name smoke-test -p 8001:8000 %IMAGE_NAME%:%IMAGE_TAG%'
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    $ok = $false
+                    for ($i = 0; $i -lt 15 -and -not $ok; $i++) {
+                        try {
+                            Invoke-RestMethod -Uri http://localhost:8001/health -TimeoutSec 5 | Out-Null
+                            $ok = $true
+                        } catch {
+                            Start-Sleep -Seconds 2
+                        }
+                    }
+                    if (-not $ok) {
+                        docker logs smoke-test
+                        exit 1
+                    }
+                    Invoke-RestMethod -Uri http://localhost:8001/health
+                    $body = '{"features":[5.1,3.5,1.4,0.2]}'
+                    Invoke-RestMethod -Uri http://localhost:8001/predict -Method Post -ContentType 'application/json' -Body $body
+                    exit 0
                 '''
             }
             post {
                 always {
-                    sh 'docker rm -f smoke-test || true'
+                    bat 'docker rm -f smoke-test || exit /b 0'
                 }
             }
         }
@@ -122,31 +129,36 @@ pipeline {
                         credentialsId: 'ahmed0020',
                         usernameVariable: 'DH_USER',
                         passwordVariable: 'DH_TOKEN')]) {
-                    sh '''
-                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
-                        docker push ${IMAGE_NAME}:${IMAGE_TAG}
-                        docker push ${IMAGE_NAME}:latest
+                    powershell '''
+                        $env:DH_TOKEN | docker login -u $env:DH_USER --password-stdin
+                        if ($LASTEXITCODE -ne 0) { exit 1 }
+                        docker push "$($env:IMAGE_NAME):$($env:IMAGE_TAG)"
+                        if ($LASTEXITCODE -ne 0) { exit 1 }
+                        docker push "$($env:IMAGE_NAME):latest"
+                        if ($LASTEXITCODE -ne 0) { exit 1 }
+                        exit 0
                     '''
                 }
             }
             post {
                 always {
-                    sh 'docker logout || true'
+                    bat 'docker logout || exit /b 0'
                 }
             }
         }
 
         // ---------- 10. Déploiement sur AWS EC2 (main uniquement) ----------
+        // NB : 'aws-creds' doit être un credential de type
+        //      "SSH Username with private key" (sshagent ne marche pas sur Windows)
         stage('Deploy AWS EC2') {
             when { expression { env.GIT_BRANCH == 'origin/main' || env.GIT_BRANCH == 'main' } }
             steps {
-                sshagent(credentials: ['aws-creds']) {
-                    sh '''
-                        ssh -o StrictHostKeyChecking=no ${APP_SERVER} "set -e
-                        docker pull ${IMAGE_NAME}:${IMAGE_TAG}
-                        docker rm -f ${CONTAINER_NAME} || true
-                        docker run -d --name ${CONTAINER_NAME} --restart unless-stopped -p 80:8000 ${IMAGE_NAME}:${IMAGE_TAG}
-                        docker image prune -f"
+                withCredentials([sshUserPrivateKey(
+                        credentialsId: 'aws-creds',
+                        keyFileVariable: 'SSH_KEY')]) {
+                    bat '''
+                        for /f "delims=" %%i in ('whoami') do icacls "%SSH_KEY%" /inheritance:r /grant:r "%%i:R"
+                        ssh -i "%SSH_KEY%" -o StrictHostKeyChecking=no %APP_SERVER% "set -e; docker pull %IMAGE_NAME%:%IMAGE_TAG%; docker rm -f %CONTAINER_NAME% || true; docker run -d --name %CONTAINER_NAME% --restart unless-stopped -p 80:8000 %IMAGE_NAME%:%IMAGE_TAG%; docker image prune -f"
                     '''
                 }
             }
@@ -156,15 +168,22 @@ pipeline {
         stage('Verify deployment') {
             when { expression { env.GIT_BRANCH == 'origin/main' || env.GIT_BRANCH == 'main' } }
             steps {
-                sh '''
-                    for i in $(seq 1 15); do
-                        curl -sf http://${APP_HOST}/health && break
-                        sleep 3
-                    done
-                    curl -sf http://${APP_HOST}/health
-                    curl -sf -X POST http://${APP_HOST}/predict \
-                        -H "Content-Type: application/json" \
-                        -d '{"features":[5.1,3.5,1.4,0.2]}'
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    $ok = $false
+                    for ($i = 0; $i -lt 15 -and -not $ok; $i++) {
+                        try {
+                            Invoke-RestMethod -Uri "http://$($env:APP_HOST)/health" -TimeoutSec 5 | Out-Null
+                            $ok = $true
+                        } catch {
+                            Start-Sleep -Seconds 3
+                        }
+                    }
+                    if (-not $ok) { exit 1 }
+                    Invoke-RestMethod -Uri "http://$($env:APP_HOST)/health"
+                    $body = '{"features":[5.1,3.5,1.4,0.2]}'
+                    Invoke-RestMethod -Uri "http://$($env:APP_HOST)/predict" -Method Post -ContentType 'application/json' -Body $body
+                    exit 0
                 '''
             }
         }
